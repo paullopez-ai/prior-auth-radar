@@ -1,0 +1,121 @@
+%%{init: {"flowchart": {"htmlLabels": true, "curve": "basis"}}}%%
+flowchart TB
+    USER["👤 User / Browser<br/>Prior Auth Radar dashboard"]
+
+    subgraph CLOUD["AWS Cloud"]
+      direction TB
+
+      subgraph REGION["Region · us-east-1"]
+        direction TB
+
+        subgraph VPC["VPC prior-auth-radar-demo · 10.0.0.0/16"]
+          direction TB
+
+          subgraph PUB["Public subnets · 2 AZs (10.0.0.0/24, 10.0.1.0/24)"]
+            direction LR
+            IGW(["Internet Gateway"])
+            NAT(["NAT Gateway + EIP<br/>egress for private subnets"])
+            ALB["Application Load Balancer (internet-facing)<br/>SG: ingress 80/443 from 0.0.0.0/0<br/>HTTP :80 listener<br/>• rule p10: /api/analyze*, /health → backend TG<br/>• default: * → frontend TG"]
+          end
+
+          subgraph PRIV["Private subnets · 2 AZs (10.0.10.0/24, 10.0.11.0/24)"]
+            direction TB
+
+            subgraph ECS["ECS Fargate cluster · prior-auth-radar-demo-cluster"]
+              direction TB
+
+              FE["ECS Service · frontend · Next.js standalone :3000<br/>cpu 256 / mem 512 · SG: from ALB SG<br/>BACKEND_URL = http://&lt;alb-dns&gt;"]
+
+              subgraph BE["ECS Service · backend · FastAPI + LangGraph :8000  (cpu 512 / mem 1024 · SG: from ALB + Frontend SG)"]
+                direction TB
+
+                subgraph SM["LangGraph workflow · PAAgentState"]
+                  direction LR
+                  ST((START))
+                  N1["① fetch<br/>load PA data"]
+                  N2["② priority<br/>action per PA<br/>priority_classification"]
+                  N3["③ rag<br/>embed + top-3<br/>rag_retrieval"]
+                  N4["④ cms<br/>pure logic<br/>cms_compliance"]
+                  N5["⑤ prediction<br/>RAG-injected<br/>outcome_prediction"]
+                  N6["⑥ summary<br/>macro<br/>macro_summary"]
+                  EN((END))
+                  ST --> N1 --> N2 --> N3 --> N4 --> N5 --> N6 --> EN
+                end
+
+                RAIL["AgentState rail (accumulates) →<br/>mode · pa_items · optum_results · priorities · rag_context · cms_flags · predictions · summary<br/>errors[] &amp; timing{} appended by every node"]
+              end
+            end
+
+            AURORA[("Aurora PostgreSQL Serverless v2<br/>0.5–2 ACU · engine 15.4 · pgvector<br/>SG: ingress :5432 from Backend SG")]
+          end
+        end
+
+        subgraph MNG["Managed services (regional, outside VPC)"]
+          direction TB
+          subgraph BEDROCK["Amazon Bedrock"]
+            direction LR
+            CLAUDE["Claude 3.5 Sonnet<br/>inference"]
+            TITAN["Titan Embeddings<br/>amazon.titan-embed-text-v1"]
+          end
+          SECRETS["AWS Secrets Manager<br/>• aurora-credentials<br/>• langsmith-api-key<br/>• optum-credentials"]
+          ECR["Amazon ECR<br/>frontend + backend repos"]
+          CW["CloudWatch Logs<br/>/ecs/...-frontend · /ecs/...-backend"]
+          IAM["IAM roles<br/>• execution: ECR pull · logs · read secrets<br/>• task: bedrock:InvokeModel · secretsmanager:GetSecretValue"]
+        end
+      end
+    end
+
+    subgraph EXT["External SaaS / APIs (outside AWS)"]
+      direction TB
+      LANGSMITH["LangSmith<br/>project prior-auth-radar-aws<br/>per-node traces"]
+      OPTUM["Optum Sandbox API<br/>OAuth + GraphQL (sandbox mode only)"]
+    end
+
+    %% ---- Request path (numbered) ----
+    USER -->|"1 · HTTPS"| ALB
+    ALB -->|"2 · default → dashboard"| FE
+    FE -->|"3 · proxy /api/analyze"| ALB
+    ALB -->|"4 · rule → backend"| BE
+    BE -.->|"5 · runs ①→⑥"| SM
+
+    %% ---- Inference & data plane (dashed = IAM-auth managed calls) ----
+    N2 -.->|"6 · invoke"| CLAUDE
+    N5 -.-> CLAUDE
+    N6 -.-> CLAUDE
+    N3 -.->|"embed"| TITAN
+    N3 -.->|"7 · cosine top-3"| AURORA
+    N1 -.->|"seed on startup"| AURORA
+    N1 -.->|"sandbox only"| OPTUM
+    BE -.->|"8 · traces"| LANGSMITH
+
+    %% ---- Platform wiring ----
+    IGW --- ALB
+    NAT -.->|"egress"| LANGSMITH
+    SECRETS -.->|"inject LANGCHAIN_API_KEY"| BE
+    ECR -.->|"image pull"| FE
+    ECR -.->|"image pull"| BE
+    FE -.-> CW
+    BE -.-> CW
+    IAM -.->|"assumed by tasks"| ECS
+
+    %% ---- Styling ----
+    classDef llm fill:#ede9fe,stroke:#7c3aed,color:#3b0764;
+    classDef logic fill:#e2e8f0,stroke:#475569,color:#0f172a;
+    classDef data fill:#ccfbf1,stroke:#0d9488,color:#042f2e;
+    classDef term fill:#111827,stroke:#111827,color:#ffffff;
+    classDef rail fill:#f1f5f9,stroke:#94a3b8,color:#0f172a;
+    classDef ext fill:#fff7ed,stroke:#ea580c,color:#7c2d12;
+    classDef edge fill:#e0f2fe,stroke:#0284c7,color:#082f49;
+    classDef user fill:#fef9c3,stroke:#ca8a04,color:#713f12;
+    classDef db fill:#dbeafe,stroke:#2563eb,color:#1e3a8a;
+
+    class N2,N3,N5,N6 llm;
+    class N4 logic;
+    class N1 data;
+    class ST,EN term;
+    class RAIL rail;
+    class CLAUDE,TITAN,SECRETS,ECR,CW,IAM ext;
+    class ALB,IGW,NAT,FE edge;
+    class USER user;
+    class AURORA db;
+    class LANGSMITH,OPTUM ext;

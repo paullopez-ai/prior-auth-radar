@@ -1,0 +1,68 @@
+flowchart LR
+    %% ---------- Frontend boundary ----------
+    PX["Next.js route — thin proxy<br/>POST /api/analyze · { mode, pa_items? }"]
+
+    %% ---------- LangGraph workflow ----------
+    subgraph WF["LangGraph workflow (PAAgentState)"]
+        direction LR
+        START((START))
+        N1("①  fetch<br/>load PA data<br/>mock fixtures / live Optum")
+        N2("②  priority<br/>classify + full action per PA<br/>tag: priority_classification")
+        N3("③  rag<br/>retrieve CMS / payer policy<br/>tag: rag_retrieval")
+        N4("④  cms<br/>compliance check — pure logic<br/>tag: cms_compliance")
+        N5("⑤  prediction<br/>outcome for pending/denied<br/>tag: outcome_prediction")
+        N6("⑥  summary<br/>macro practice summary<br/>tag: macro_summary")
+        ENDN((PAFeedResult))
+
+        START --> N1 --> N2 --> N3 --> N4 --> N5 --> N6 --> ENDN
+    end
+
+    PX --> START
+
+    %% ---------- Shared state rail ----------
+    STATE["AgentState rail (accumulates)<br/>mode · pa_items → optum_results → priorities → rag_context → cms_flags → predictions → summary<br/>errors[] &amp; timing{} appended by every node"]
+    N1 -. write .-> STATE
+    N2 -. write .-> STATE
+    N3 -. write .-> STATE
+    N4 -. write .-> STATE
+    N5 -. write .-> STATE
+    N6 -. write .-> STATE
+
+    %% ---------- External systems ----------
+    subgraph EXT["External systems / data plane"]
+        direction TB
+        CLAUDE["Amazon Bedrock<br/>Claude 3.5 Sonnet"]
+        TITAN["Amazon Bedrock<br/>Titan Embeddings"]
+        PGV[("PostgreSQL / pgvector<br/>local Docker → Aurora v2<br/>seeded: CMS + payer .md")]
+        OPTUM["Optum Sandbox API<br/>OAuth + GraphQL"]
+    end
+
+    N1 -. "sandbox only" .-> OPTUM
+    N2 -. invoke .-> CLAUDE
+    N3 -. "embed query" .-> TITAN
+    N3 -. "cosine top-3" .-> PGV
+    N5 -. "invoke + RAG ctx" .-> CLAUDE
+    N6 -. invoke .-> CLAUDE
+
+    %% ---------- Observability overlay ----------
+    LS["LangSmith trace<br/>LANGCHAIN_TRACING_V2=true · project prior-auth-radar-aws<br/>every node = one named span: tokens · latency · cost · retrieved chunks"]
+    LS -. traces .- WF
+
+    %% ---------- Styling ----------
+    classDef llm   fill:#ede9fe,stroke:#7c3aed,color:#3b0764;
+    classDef logic fill:#e2e8f0,stroke:#475569,color:#0f172a;
+    classDef data  fill:#ccfbf1,stroke:#0d9488,color:#042f2e;
+    classDef ext   fill:#fff7ed,stroke:#ea580c,color:#7c2d12;
+    classDef term  fill:#111827,stroke:#111827,color:#ffffff;
+    classDef rail  fill:#f1f5f9,stroke:#94a3b8,color:#0f172a;
+    classDef obs   fill:#fef9c3,stroke:#ca8a04,color:#713f12;
+    classDef fe    fill:#e0f2fe,stroke:#0284c7,color:#082f49;
+
+    class N2,N3,N5,N6 llm;
+    class N4 logic;
+    class N1 data;
+    class CLAUDE,TITAN,PGV,OPTUM ext;
+    class START,ENDN term;
+    class STATE rail;
+    class LS obs;
+    class PX fe;
